@@ -1,0 +1,49 @@
+{
+  "name": "TaxFlow Pro - Accounting, GST, Income Tax & Payroll Suite",
+  "short_name": "TaxFlow Pro",
+  "description": "Professional statutory Indian Accounting, GST Returns, TDS Filings, Income Tax AY 2026-27, and Live Real-Time Payroll & Attendance Suite.",
+  "start_url": "/",
+  "id": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f172a",
+  "theme_color": "#4f46e5",
+  "categories": ["finance", "productivity", "business"],
+  "icons": [
+    {
+      "src": "/icon-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Attendance Punch",
+      "short_name": "Attendance",
+      "description": "Live Real-Time Clock In / Clock Out Punch",
+      "url": "/#attendance",
+      "icons": [{ "src": "/icon-192.svg", "sizes": "192x192" }]
+    },
+    {
+      "name": "New Voucher",
+      "short_name": "Voucher",
+      "description": "Record GST Sales/Purchase Voucher",
+      "url": "/#accounting",
+      "icons": [{ "src": "/icon-192.svg", "sizes": "192x192" }]
+    },
+    {
+      "name": "Payroll Runs",
+      "short_name": "Payroll",
+      "description": "View Monthly Salary Slips & EPF/ESIC",
+      "url": "/#payroll",
+      "icons": [{ "src": "/icon-192.svg", "sizes": "192x192" }]
+    }
+  ]
+}

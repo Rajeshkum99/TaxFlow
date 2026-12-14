@@ -1,0 +1,6 @@
+{
+  "name": "TaxMax - Accounting, GST, Income Tax & TDS Suite",
+  "description": "Comprehensive cloud-synced multi-user accounting, GST, Income Tax, TDS, and Payroll suite with direct Gmail Workspace email dispatch, real-time biometric integration, and official Government gazette tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

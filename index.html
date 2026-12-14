@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>TaxFlow Pro - Indian Accounting, GST, Income Tax & Payroll Suite</title>
+    <meta name="description" content="Multi-user statutory Indian Accounting, GST Returns, TDS Filings, Income Tax AY 2026-27, and Live Real-Time Payroll & Attendance Suite." />
+    
+    <!-- PWA & Mobile Web App Manifest -->
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="TaxFlow Pro" />
+    <link rel="apple-touch-icon" href="/icon-192.svg" />
+    <meta name="msapplication-TileColor" content="#0f172a" />
+    <meta name="msapplication-navbutton-color" content="#0f172a" />
+    <meta name="application-name" content="TaxFlow Pro" />
+
+    <!-- Open Graph -->
+    <meta property="og:title" content="TaxFlow Pro - Tax & Payroll Suite" />
+    <meta property="og:description" content="Statutory Indian Tax, Accounting, Real-Time Payroll, and Biometric Attendance Suite for Windows Desktop, Android & Tablets." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body class="bg-slate-900 text-slate-100 antialiased selection:bg-indigo-500 selection:text-white">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+    <script>
+      // Service Worker Registration for Windows Desktop & Android PWA Installation
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js')
+            .then((reg) => console.log('TaxFlow Pro PWA ServiceWorker active:', reg.scope))
+            .catch((err) => console.warn('ServiceWorker registration skipped:', err));
+        });
+      }
+    </script>
+  </body>
+</html>
+
