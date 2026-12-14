@@ -1,8 +1,6 @@
-// TaxFlow Pro Service Worker for Windows & Android Offline Resilience
-const CACHE_NAME = 'taxflow-pro-cache-v1';
+// TaxFlow Pro Service Worker - Network-First Navigation & Safe Offline Fallback
+const CACHE_NAME = 'taxflow-pro-cache-v2';
 const STATIC_ASSETS = [
-  '/',
-  '/index.html',
   '/manifest.json',
   '/icon-192.svg',
   '/icon-512.svg'
@@ -11,7 +9,7 @@ const STATIC_ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS);
+      return cache.addAll(STATIC_ASSETS).catch(() => undefined);
     })
   );
   self.skipWaiting();
@@ -29,22 +27,52 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  // Only handle GET requests and skip API / SSE calls
-  if (event.request.method !== 'GET' || event.request.url.includes('/api/')) {
+  const url = event.request.url;
+  // Skip non-GET, API calls, Vite dev modules, and cross-origin requests
+  if (
+    event.request.method !== 'GET' ||
+    url.includes('/api/') ||
+    url.includes('/@vite') ||
+    url.includes('/@react-refresh') ||
+    url.includes('/src/') ||
+    url.includes('/node_modules/') ||
+    !url.startsWith(self.location.origin)
+  ) {
     return;
   }
 
+  // Always use Network-First for HTML/navigation so fresh builds never break
+  if (event.request.mode === 'navigate' || event.request.destination === 'document') {
+    event.respondWith(
+      fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.ok) {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy)).catch(() => undefined);
+          }
+          return networkResponse;
+        })
+        .catch(() =>
+          caches.match('/index.html').then((cached) => cached || new Response('Offline', { status: 503 }))
+        )
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for static assets
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        return cachedResponse;
-      }
-      return fetch(event.request).catch(() => {
-        // Fallback for navigation requests
-        if (event.request.mode === 'navigate') {
-          return caches.match('/index.html');
-        }
-      });
+      const fetchPromise = fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.ok && STATIC_ASSETS.some((a) => url.endsWith(a))) {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => undefined);
+          }
+          return networkResponse;
+        })
+        .catch(() => cachedResponse || new Response('', { status: 504 }));
+
+      return cachedResponse || fetchPromise;
     })
   );
 });

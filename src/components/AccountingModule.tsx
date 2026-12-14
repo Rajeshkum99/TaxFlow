@@ -15,7 +15,8 @@ import {
   X,
   CreditCard,
   Building,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Pencil
 } from 'lucide-react';
 import { Voucher, VoucherType, InvoiceItem, ClientCompany, AccountLedger, UserProfile } from '../types';
 import { calculateGST, calculateTDS } from '../services/taxCalculators';
@@ -23,15 +24,22 @@ import {
   exportInvoicePDF, 
   exportFinancialsExcel,
   exportTrialBalancePDF,
+  exportTrialBalanceExcel,
   exportTrialBalanceCSV,
   exportProfitAndLossPDF,
+  exportProfitAndLossExcel,
   exportProfitAndLossCSV,
   exportBalanceSheetPDF,
+  exportBalanceSheetExcel,
   exportBalanceSheetCSV,
+  exportFinancialStatementsPackagePDF,
+  exportFinancialStatementsPackageExcel,
   exportLedgersCSV,
   exportLedgersPDF,
   exportVouchersCSV
 } from '../services/exportService';
+import { generateFinancialStatements } from '../services/financialStatements';
+import { FinancialStatementGenerator } from './FinancialStatementGenerator';
 
 interface AccountingModuleProps {
   company: ClientCompany;
@@ -52,13 +60,16 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
   onDeleteVoucher,
   onSaveLedger
 }) => {
-  const [subTab, setSubTab] = useState<'vouchers' | 'ledgers' | 'pnl' | 'balancesheet' | 'trialbalance'>('vouchers');
+  const [subTab, setSubTab] = useState<'vouchers' | 'ledgers' | 'statements' | 'trialbalance' | 'pnl' | 'balancesheet'>('vouchers');
+  const [statementPreviewTab, setStatementPreviewTab] = useState<'balancesheet' | 'pnl' | 'trialbalance'>('balancesheet');
   const [filterType, setFilterType] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   
   // Voucher Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingVoucher, setEditingVoucher] = useState<Voucher | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [isClassifyingAI, setIsClassifyingAI] = useState(false);
   
   // Voucher Form State
@@ -201,20 +212,77 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
   }
   const netPayableReceivable = grandTotal - tdsAmount;
 
+  const openNewVoucherModal = () => {
+    setEditingVoucher(null);
+    setFormError(null);
+    setVoucherType('sales');
+    setVoucherNumber(`INV/${new Date().getFullYear()}/${Math.floor(100 + Math.random() * 900)}`);
+    setVoucherDate(new Date().toISOString().split('T')[0]);
+    setPartyName('');
+    setPartyGstin('');
+    setPartyPan('');
+    setPartyState(company.state);
+    setPartyStateCode(company.stateCode);
+    setNarration('');
+    setDebitAccount('Sundry Debtors');
+    setCreditAccount('Software Development & SaaS Revenue');
+    setTdsApplicable(false);
+    setTdsSection('194J');
+    setItems([
+      {
+        id: 'item-1',
+        description: 'Cloud Consulting & Architecture Services',
+        hsnSac: '998314',
+        quantity: 1,
+        unit: 'Month',
+        rate: 150000,
+        discount: 0,
+        taxableValue: 150000,
+        gstRate: 18,
+        cgstAmount: 13500,
+        sgstAmount: 13500,
+        igstAmount: 0,
+        cessAmount: 0,
+        totalAmount: 177000
+      }
+    ]);
+    setIsModalOpen(true);
+  };
+
+  const openEditVoucherModal = (v: Voucher) => {
+    setEditingVoucher(v);
+    setFormError(null);
+    setVoucherType(v.voucherType);
+    setVoucherNumber(v.voucherNumber);
+    setVoucherDate(v.date);
+    setPartyName(v.partyName);
+    setPartyGstin(v.partyGstin || '');
+    setPartyPan(v.partyPan || '');
+    setPartyState(v.partyState || company.state);
+    setPartyStateCode(v.partyStateCode || company.stateCode);
+    setNarration(v.narration || '');
+    setDebitAccount(v.debitAccount);
+    setCreditAccount(v.creditAccount);
+    setTdsApplicable(Boolean(v.tdsApplicable));
+    setTdsSection(v.tdsSection || '194J');
+    setItems(v.items && v.items.length > 0 ? v.items.map(i => ({ ...i })) : items);
+    setIsModalOpen(true);
+  };
+
   const handleSubmitVoucher = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!partyName) {
-      alert('Please enter party / customer name.');
+    if (!partyName.trim()) {
+      setFormError('Please enter party / customer name.');
       return;
     }
 
-    const newVoucher: Voucher = {
-      id: 'vch-' + Date.now(),
+    const voucherPayload: Voucher = {
+      id: editingVoucher ? editingVoucher.id : 'vch-' + Date.now(),
       companyId: company.id,
       voucherNumber,
       voucherType,
       date: voucherDate,
-      partyName,
+      partyName: partyName.trim(),
       partyGstin,
       partyPan,
       partyState,
@@ -235,15 +303,17 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
       netPayableReceivable,
       debitAccount,
       creditAccount,
-      narration: narration || `${voucherType.toUpperCase()} voucher for ${partyName}`,
-      status: 'posted',
-      itcEligibility: voucherType === 'purchase' ? 'eligible' : undefined,
-      createdAt: new Date().toISOString(),
-      createdBy: user.name
+      narration: narration || `${voucherType.toUpperCase()} voucher for ${partyName.trim()}`,
+      status: editingVoucher?.status || 'posted',
+      itcEligibility: voucherType === 'purchase' ? (editingVoucher?.itcEligibility || 'eligible') : undefined,
+      createdAt: editingVoucher ? editingVoucher.createdAt : new Date().toISOString(),
+      createdBy: editingVoucher ? editingVoucher.createdBy : user.name
     };
 
-    onSaveVoucher(newVoucher);
+    onSaveVoucher(voucherPayload);
     setIsModalOpen(false);
+    setEditingVoucher(null);
+    setFormError(null);
 
     // Reset form
     setVoucherNumber(`INV/${new Date().getFullYear()}/${Math.floor(100 + Math.random() * 900)}`);
@@ -261,22 +331,9 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
     return matchType && matchSearch;
   });
 
-  // Financial Statements Math
-  const totalSalesRevenue = vouchers.filter(v => v.voucherType === 'sales').reduce((acc, v) => acc + v.subtotal, 0);
-  const directExpenses = ledgers.filter(l => l.group === 'Direct Expenses').reduce((acc, l) => acc + l.currentBalance, 0);
-  const grossProfit = totalSalesRevenue - directExpenses;
-  const indirectExpenses = ledgers.filter(l => l.group === 'Indirect Expenses').reduce((acc, l) => acc + l.currentBalance, 0);
-  const netProfitBeforeTax = grossProfit - indirectExpenses;
-
-  const totalBankBalance = ledgers.filter(l => l.group === 'Bank Accounts').reduce((acc, l) => acc + l.currentBalance, 0);
-  const totalDebtors = ledgers.filter(l => l.group === 'Sundry Debtors').reduce((acc, l) => acc + l.currentBalance, 0);
-  const totalFixedAssets = ledgers.filter(l => l.group === 'Fixed Assets').reduce((acc, l) => acc + l.currentBalance, 0);
-  const totalAssets = totalBankBalance + totalDebtors + totalFixedAssets;
-
-  const shareCapital = ledgers.filter(l => l.group === 'Capital Account').reduce((acc, l) => acc + l.currentBalance, 0);
-  const totalCreditors = ledgers.filter(l => l.group === 'Sundry Creditors').reduce((acc, l) => acc + l.currentBalance, 0);
-  const dutiesTaxesPayable = ledgers.filter(l => l.group === 'Duties & Taxes' && l.closingBalanceType === 'Cr').reduce((acc, l) => acc + l.currentBalance, 0);
-  const totalLiabilities = shareCapital + netProfitBeforeTax + totalCreditors + dutiesTaxesPayable;
+  // Unified Financial Statements Report (single source of truth across tabs & exports)
+  const financialReport = generateFinancialStatements(ledgers, vouchers, company, undefined, user);
+  const { trialBalance: tbReport, profitAndLoss: pnlReport, balanceSheet: bsReport } = financialReport;
 
   return (
     <div className="space-y-6 pb-12">
@@ -298,6 +355,15 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
             }`}
           >
             Chart of Accounts & Ledgers
+          </button>
+          <button
+            id="accounting-statements-generator-tab"
+            onClick={() => setSubTab('statements')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition ${
+              subTab === 'statements' ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
+            }`}
+          >
+            Statement Generator
           </button>
           <button
             onClick={() => setSubTab('trialbalance')}
@@ -338,20 +404,44 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
 
             {isExportMenuOpen && (
               <div 
-                className="absolute right-0 mt-2 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl z-50 p-2 text-xs divide-y divide-slate-100 dark:divide-slate-800"
+                className="absolute right-0 mt-2 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl z-50 p-2 text-xs divide-y divide-slate-100 dark:divide-slate-800"
                 onClick={() => setIsExportMenuOpen(false)}
               >
                 <div className="pb-2">
                   <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1">Financial Statements</div>
                   <div className="space-y-1">
+                    <div className="flex items-center justify-between px-2 py-1.5 rounded bg-slate-50 dark:bg-slate-800/70">
+                      <span className="font-semibold text-slate-900 dark:text-white">Full 3-Statement Pack</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportFinancialStatementsPackagePDF(financialReport); }}
+                          className="px-1.5 py-0.5 bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 rounded text-[10px] font-bold hover:bg-indigo-200"
+                        >
+                          PDF
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportFinancialStatementsPackageExcel(financialReport, vouchers); }}
+                          className="px-1.5 py-0.5 bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 rounded text-[10px] font-bold hover:bg-emerald-200"
+                        >
+                          XLSX
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="flex items-center justify-between px-2 py-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800">
                       <span className="font-medium text-slate-800 dark:text-slate-200">Trial Balance</span>
                       <div className="flex items-center gap-1">
                         <button
-                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportTrialBalancePDF(ledgers, company); }}
+                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportTrialBalancePDF(ledgers, company, undefined, user); }}
                           className="px-1.5 py-0.5 bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 rounded text-[10px] font-bold hover:bg-indigo-100"
                         >
                           PDF
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportTrialBalanceExcel(ledgers, company, undefined, user); }}
+                          className="px-1.5 py-0.5 bg-teal-50 dark:bg-teal-950 text-teal-600 dark:text-teal-400 rounded text-[10px] font-bold hover:bg-teal-100"
+                        >
+                          XLSX
                         </button>
                         <button
                           onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportTrialBalanceCSV(ledgers, company); }}
@@ -366,13 +456,19 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
                       <span className="font-medium text-slate-800 dark:text-slate-200">Profit & Loss</span>
                       <div className="flex items-center gap-1">
                         <button
-                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportProfitAndLossPDF(ledgers, vouchers, company); }}
+                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportProfitAndLossPDF(ledgers, vouchers, company, undefined, user); }}
                           className="px-1.5 py-0.5 bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 rounded text-[10px] font-bold hover:bg-indigo-100"
                         >
                           PDF
                         </button>
                         <button
-                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportProfitAndLossCSV(ledgers, vouchers, company); }}
+                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportProfitAndLossExcel(ledgers, vouchers, company, undefined, user); }}
+                          className="px-1.5 py-0.5 bg-teal-50 dark:bg-teal-950 text-teal-600 dark:text-teal-400 rounded text-[10px] font-bold hover:bg-teal-100"
+                        >
+                          XLSX
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportProfitAndLossCSV(ledgers, vouchers, company, undefined, user); }}
                           className="px-1.5 py-0.5 bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 rounded text-[10px] font-bold hover:bg-emerald-100"
                         >
                           CSV
@@ -384,13 +480,19 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
                       <span className="font-medium text-slate-800 dark:text-slate-200">Balance Sheet</span>
                       <div className="flex items-center gap-1">
                         <button
-                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportBalanceSheetPDF(ledgers, vouchers, company); }}
+                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportBalanceSheetPDF(ledgers, vouchers, company, undefined, user); }}
                           className="px-1.5 py-0.5 bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 rounded text-[10px] font-bold hover:bg-indigo-100"
                         >
                           PDF
                         </button>
                         <button
-                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportBalanceSheetCSV(ledgers, vouchers, company); }}
+                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportBalanceSheetExcel(ledgers, vouchers, company, undefined, user); }}
+                          className="px-1.5 py-0.5 bg-teal-50 dark:bg-teal-950 text-teal-600 dark:text-teal-400 rounded text-[10px] font-bold hover:bg-teal-100"
+                        >
+                          XLSX
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setIsExportMenuOpen(false); exportBalanceSheetCSV(ledgers, vouchers, company, undefined, user); }}
                           className="px-1.5 py-0.5 bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 rounded text-[10px] font-bold hover:bg-emerald-100"
                         >
                           CSV
@@ -445,10 +547,7 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
           </div>
 
           <button
-            onClick={() => {
-              setVoucherType('sales');
-              setIsModalOpen(true);
-            }}
+            onClick={openNewVoucherModal}
             className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition shadow-xs"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -535,7 +634,14 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
                       </td>
                       <td className="py-3 px-4 text-right font-bold text-slate-900 dark:text-white">₹{v.grandTotal.toLocaleString('en-IN')}</td>
                       <td className="py-3 px-4 text-center">
-                        <div className="flex items-center justify-center gap-1.5">
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            onClick={() => openEditVoucherModal(v)}
+                            title="Edit Voucher (Logged in Audit Trail)"
+                            className="p-1.5 rounded text-slate-500 hover:text-amber-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             onClick={() => exportInvoicePDF(v, company)}
                             title="Download PDF Invoice"
@@ -621,24 +727,51 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
         </div>
       )}
 
+      {/* --- TAB 2B: FINANCIAL STATEMENT GENERATOR --- */}
+      {subTab === 'statements' && (
+        <FinancialStatementGenerator
+          key={`${company.id}-${statementPreviewTab}`}
+          company={company}
+          ledgers={ledgers}
+          vouchers={vouchers}
+          user={user}
+          initialView={statementPreviewTab}
+        />
+      )}
+
       {/* --- TAB 3: TRIAL BALANCE --- */}
       {subTab === 'trialbalance' && (
         <div className="bg-white dark:bg-slate-850 rounded-xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">Trial Balance Statement</h3>
-              <p className="text-xs text-slate-500">For Period ending FY {company.financialYear}</p>
+              <p className="text-xs text-slate-500">
+                For Period ending FY {company.financialYear} · {tbReport.isBalanced ? 'Balanced (Dr = Cr)' : `Books Variance: ₹${Math.abs(tbReport.difference).toLocaleString('en-IN')}`}
+              </p>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="px-3 py-1 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-xs font-semibold rounded-full border border-emerald-200 dark:border-emerald-800">
-                Balanced (Dr = Cr)
-              </span>
+            <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={() => exportTrialBalancePDF(ledgers, company)}
+                onClick={() => {
+                  setStatementPreviewTab('trialbalance');
+                  setSubTab('statements');
+                }}
+                className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition"
+              >
+                Open Statement Generator
+              </button>
+              <button
+                onClick={() => exportTrialBalancePDF(ledgers, company, undefined, user)}
                 className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold transition"
               >
                 <FileDown className="w-3.5 h-3.5" />
                 <span>Export PDF</span>
+              </button>
+              <button
+                onClick={() => exportTrialBalanceExcel(ledgers, company, undefined, user)}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 hover:bg-teal-100 border border-teal-200 dark:border-teal-800 text-xs font-semibold transition"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Export Excel</span>
               </button>
               <button
                 onClick={() => exportTrialBalanceCSV(ledgers, company)}
@@ -662,19 +795,26 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {ledgers.map(l => (
+                {tbReport.lines.map(l => (
                   <tr key={l.id}>
                     <td className="py-2.5 px-4 font-mono text-slate-400">{l.code}</td>
                     <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-slate-200">{l.name}</td>
                     <td className="py-2.5 px-4 text-slate-500">{l.group}</td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-700 dark:text-slate-300">
-                      {l.closingBalanceType === 'Dr' ? `₹${l.currentBalance.toLocaleString('en-IN')}` : '-'}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {l.debitBalance > 0 ? `₹${l.debitBalance.toLocaleString('en-IN')}` : '-'}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-700 dark:text-slate-300">
-                      {l.closingBalanceType === 'Cr' ? `₹${l.currentBalance.toLocaleString('en-IN')}` : '-'}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {l.creditBalance > 0 ? `₹${l.creditBalance.toLocaleString('en-IN')}` : '-'}
                     </td>
                   </tr>
                 ))}
+                <tr className="font-bold bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white">
+                  <td className="py-3 px-4 font-mono">TOTAL</td>
+                  <td className="py-3 px-4">Grand Total ({tbReport.lines.length} Ledgers)</td>
+                  <td className="py-3 px-4 text-slate-500">--</td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums">₹{tbReport.totalDebit.toLocaleString('en-IN')}</td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums">₹{tbReport.totalCredit.toLocaleString('en-IN')}</td>
+                </tr>
               </tbody>
             </table>
           </div>
@@ -687,25 +827,41 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">Statement of Profit and Loss</h3>
-              <p className="text-xs text-slate-500">For the period 01-Apr-2025 to 31-Mar-2026</p>
+              <p className="text-xs text-slate-500">For the period {financialReport.config.periodStart} to {financialReport.config.periodEnd}</p>
             </div>
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-3">
               <div className="text-right">
                 <div className="text-xs text-slate-400">Net Profit Before Tax</div>
-                <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400">
-                  ₹{netProfitBeforeTax.toLocaleString('en-IN')}
+                <div className="text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                  ₹{pnlReport.profitBeforeTax.toLocaleString('en-IN')}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
-                  onClick={() => exportProfitAndLossPDF(ledgers, vouchers, company)}
+                  onClick={() => {
+                    setStatementPreviewTab('pnl');
+                    setSubTab('statements');
+                  }}
+                  className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition"
+                >
+                  Open Statement Generator
+                </button>
+                <button
+                  onClick={() => exportProfitAndLossPDF(ledgers, vouchers, company, undefined, user)}
                   className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold transition"
                 >
                   <FileDown className="w-3.5 h-3.5" />
                   <span>Export PDF</span>
                 </button>
                 <button
-                  onClick={() => exportProfitAndLossCSV(ledgers, vouchers, company)}
+                  onClick={() => exportProfitAndLossExcel(ledgers, vouchers, company, undefined, user)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 hover:bg-teal-100 border border-teal-200 dark:border-teal-800 text-xs font-semibold transition"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Export Excel</span>
+                </button>
+                <button
+                  onClick={() => exportProfitAndLossCSV(ledgers, vouchers, company, undefined, user)}
                   className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold transition"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
@@ -722,13 +878,15 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
                 I. Revenue from Operations
               </h4>
               <div className="space-y-2 text-xs">
-                <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
-                  <span className="text-slate-700 dark:text-slate-300">Software & SaaS Revenue</span>
-                  <span className="font-semibold text-slate-900 dark:text-white">₹{totalSalesRevenue.toLocaleString('en-IN')}</span>
-                </div>
+                {pnlReport.revenueItems.map((item, idx) => (
+                  <div key={idx} className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+                    <span className="text-slate-700 dark:text-slate-300">{item.label}</span>
+                    <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">₹{item.amount.toLocaleString('en-IN')}</span>
+                  </div>
+                ))}
                 <div className="flex justify-between py-1 font-bold text-sm bg-slate-50 dark:bg-slate-800/50 p-2 rounded">
                   <span>Total Revenue (A)</span>
-                  <span>₹{totalSalesRevenue.toLocaleString('en-IN')}</span>
+                  <span className="font-mono tabular-nums">₹{pnlReport.totalRevenueFromOperations.toLocaleString('en-IN')}</span>
                 </div>
               </div>
             </div>
@@ -741,15 +899,15 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
               <div className="space-y-2 text-xs">
                 <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
                   <span className="text-slate-700 dark:text-slate-300">Direct Infrastructure & Subcontracting</span>
-                  <span className="font-semibold text-slate-900 dark:text-white">₹{directExpenses.toLocaleString('en-IN')}</span>
+                  <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">₹{pnlReport.totalDirectExpenses.toLocaleString('en-IN')}</span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
                   <span className="text-slate-700 dark:text-slate-300">Indirect Operating, Rent & Salaries</span>
-                  <span className="font-semibold text-slate-900 dark:text-white">₹{indirectExpenses.toLocaleString('en-IN')}</span>
+                  <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">₹{pnlReport.totalIndirectExpenses.toLocaleString('en-IN')}</span>
                 </div>
                 <div className="flex justify-between py-1 font-bold text-sm bg-slate-50 dark:bg-slate-800/50 p-2 rounded">
                   <span>Total Expenses (B)</span>
-                  <span>₹{(directExpenses + indirectExpenses).toLocaleString('en-IN')}</span>
+                  <span className="font-mono tabular-nums">₹{pnlReport.totalExpenses.toLocaleString('en-IN')}</span>
                 </div>
               </div>
             </div>
@@ -763,25 +921,41 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">Balance Sheet</h3>
-              <p className="text-xs text-slate-500">As at 31-Mar-2026 (Format Schedule III)</p>
+              <p className="text-xs text-slate-500">As at {financialReport.config.asAtDate} (Schedule III Format)</p>
             </div>
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-3">
               <div className="text-right">
-                <div className="text-xs text-slate-400">Total Assets = Total Liabilities</div>
-                <div className="text-lg font-bold text-indigo-600 dark:text-indigo-400">
-                  ₹{totalAssets.toLocaleString('en-IN')}
+                <div className="text-xs text-slate-400">Total Assets</div>
+                <div className="text-lg font-bold font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
+                  ₹{bsReport.totalAssets.toLocaleString('en-IN')}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
-                  onClick={() => exportBalanceSheetPDF(ledgers, vouchers, company)}
+                  onClick={() => {
+                    setStatementPreviewTab('balancesheet');
+                    setSubTab('statements');
+                  }}
+                  className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition"
+                >
+                  Open Statement Generator
+                </button>
+                <button
+                  onClick={() => exportBalanceSheetPDF(ledgers, vouchers, company, undefined, user)}
                   className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold transition"
                 >
                   <FileDown className="w-3.5 h-3.5" />
                   <span>Export PDF</span>
                 </button>
                 <button
-                  onClick={() => exportBalanceSheetCSV(ledgers, vouchers, company)}
+                  onClick={() => exportBalanceSheetExcel(ledgers, vouchers, company, undefined, user)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 hover:bg-teal-100 border border-teal-200 dark:border-teal-800 text-xs font-semibold transition"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Export Excel</span>
+                </button>
+                <button
+                  onClick={() => exportBalanceSheetCSV(ledgers, vouchers, company, undefined, user)}
                   className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold transition"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
@@ -801,21 +975,31 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
                 <div className="font-semibold text-slate-700 dark:text-slate-300">1. Shareholders Funds</div>
                 <div className="flex justify-between pl-3 text-slate-600 dark:text-slate-400">
                   <span>Equity Share Capital</span>
-                  <span>₹{shareCapital.toLocaleString('en-IN')}</span>
+                  <span className="font-mono tabular-nums">₹{bsReport.shareCapital.toLocaleString('en-IN')}</span>
                 </div>
                 <div className="flex justify-between pl-3 text-slate-600 dark:text-slate-400">
-                  <span>Retained Earnings / Current Net Profit</span>
-                  <span>₹{netProfitBeforeTax.toLocaleString('en-IN')}</span>
+                  <span>Retained Earnings / Current Net Profit (After Tax)</span>
+                  <span className="font-mono tabular-nums">₹{bsReport.reservesAndSurplus.toLocaleString('en-IN')}</span>
                 </div>
 
                 <div className="font-semibold text-slate-700 dark:text-slate-300 pt-2">2. Current Liabilities</div>
                 <div className="flex justify-between pl-3 text-slate-600 dark:text-slate-400">
                   <span>Trade Payables / Sundry Creditors</span>
-                  <span>₹{totalCreditors.toLocaleString('en-IN')}</span>
+                  <span className="font-mono tabular-nums">₹{bsReport.totalTradePayables.toLocaleString('en-IN')}</span>
                 </div>
                 <div className="flex justify-between pl-3 text-slate-600 dark:text-slate-400">
                   <span>Duties & Taxes Payable (GST + TDS)</span>
-                  <span>₹{dutiesTaxesPayable.toLocaleString('en-IN')}</span>
+                  <span className="font-mono tabular-nums">₹{bsReport.totalDutiesTaxesPayable.toLocaleString('en-IN')}</span>
+                </div>
+                {bsReport.shortTermTaxProvision > 0 && (
+                  <div className="flex justify-between pl-3 text-slate-600 dark:text-slate-400">
+                    <span>Provision for Current Income Tax</span>
+                    <span className="font-mono tabular-nums">₹{bsReport.shortTermTaxProvision.toLocaleString('en-IN')}</span>
+                  </div>
+                )}
+                <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-750 font-bold text-slate-900 dark:text-white">
+                  <span>Total Equity & Liabilities</span>
+                  <span className="font-mono tabular-nums">₹{bsReport.totalEquityAndLiabilities.toLocaleString('en-IN')}</span>
                 </div>
               </div>
             </div>
@@ -826,14 +1010,27 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
                 ASSETS
               </h4>
               <div className="space-y-2">
-                <div className="font-semibold text-slate-700 dark:text-slate-300">1. Current Assets</div>
+                <div className="font-semibold text-slate-700 dark:text-slate-300">1. Non-Current Assets</div>
+                <div className="flex justify-between pl-3 text-slate-600 dark:text-slate-400">
+                  <span>Property, Plant & Equipment (Fixed Assets)</span>
+                  <span className="font-mono tabular-nums">₹{bsReport.netFixedAssets.toLocaleString('en-IN')}</span>
+                </div>
+                <div className="font-semibold text-slate-700 dark:text-slate-300 pt-2">2. Current Assets</div>
                 <div className="flex justify-between pl-3 text-slate-600 dark:text-slate-400">
                   <span>Cash & Bank Balances</span>
-                  <span>₹{totalBankBalance.toLocaleString('en-IN')}</span>
+                  <span className="font-mono tabular-nums">₹{bsReport.totalCashAndBank.toLocaleString('en-IN')}</span>
                 </div>
                 <div className="flex justify-between pl-3 text-slate-600 dark:text-slate-400">
                   <span>Trade Receivables / Sundry Debtors</span>
-                  <span>₹{totalDebtors.toLocaleString('en-IN')}</span>
+                  <span className="font-mono tabular-nums">₹{bsReport.totalTradeReceivables.toLocaleString('en-IN')}</span>
+                </div>
+                <div className="flex justify-between pl-3 text-slate-600 dark:text-slate-400">
+                  <span>Input GST Credits & Other Current Assets</span>
+                  <span className="font-mono tabular-nums">₹{bsReport.totalOtherCurrentAssets.toLocaleString('en-IN')}</span>
+                </div>
+                <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-750 font-bold text-slate-900 dark:text-white">
+                  <span>Total Assets</span>
+                  <span className="font-mono tabular-nums">₹{bsReport.totalAssets.toLocaleString('en-IN')}</span>
                 </div>
               </div>
             </div>
@@ -851,11 +1048,15 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
               <div className="flex items-center gap-2">
                 <Receipt className="w-5 h-5 text-indigo-500" />
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  Create New {voucherType.toUpperCase()} Voucher
+                  {editingVoucher ? `Edit ${voucherType.toUpperCase()} Voucher (${editingVoucher.voucherNumber})` : `Create New ${voucherType.toUpperCase()} Voucher`}
                 </h3>
               </div>
               <button
-                onClick={() => setIsModalOpen(false)}
+                onClick={() => {
+                  setIsModalOpen(false);
+                  setEditingVoucher(null);
+                  setFormError(null);
+                }}
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="w-5 h-5" />
@@ -864,6 +1065,11 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
 
             {/* Modal Form */}
             <form onSubmit={handleSubmitVoucher} className="p-6 space-y-6">
+              {formError && (
+                <div className="px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold">
+                  {formError}
+                </div>
+              )}
               
               {/* Type, Voucher #, Date */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1162,7 +1368,7 @@ export const AccountingModule: React.FC<AccountingModuleProps> = ({
                   type="submit"
                   className="px-5 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg shadow-sm transition"
                 >
-                  Post Voucher & Update Ledger
+                  {editingVoucher ? 'Save Changes & Seal Audit Log' : 'Post Voucher & Update Ledger'}
                 </button>
               </div>
 

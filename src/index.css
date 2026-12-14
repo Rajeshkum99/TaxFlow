@@ -1,1 +1,83 @@
 @import "tailwindcss";
+
+/* Enable class-based dark mode (.dark on <html>) so theme switching controls dark utilities reliably */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Restore custom slate-850 and slate-750 tokens used across TaxFlow Pro components */
+@theme {
+  --color-slate-750: #293548;
+  --color-slate-850: #162032;
+}
+
+/* Theme Palettes */
+:root,
+html[data-theme="light"] {
+  color-scheme: light;
+  --tf-canvas-bg: #f1f5f9;
+  --tf-canvas-text: #0f172a;
+  --tf-header-bg: #0f172a;
+  --tf-subnav-bg: #020617;
+  --tf-footer-bg: #e2e8f0;
+  --tf-footer-text: #475569;
+  --tf-footer-border: #cbd5e1;
+}
+
+html[data-theme="emerald_light"] {
+  color-scheme: light;
+  --tf-canvas-bg: #f0f5f2;
+  --tf-canvas-text: #06281e;
+  --tf-header-bg: #062c22;
+  --tf-subnav-bg: #041f18;
+  --tf-footer-bg: #dcebe3;
+  --tf-footer-text: #1b4332;
+  --tf-footer-border: #b7d7c7;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --tf-canvas-bg: #020617;
+  --tf-canvas-text: #f1f5f9;
+  --tf-header-bg: #0f172a;
+  --tf-subnav-bg: #020617;
+  --tf-footer-bg: #0f172a;
+  --tf-footer-text: #94a3b8;
+  --tf-footer-border: #1e293b;
+}
+
+html[data-theme="indigo_dark"] {
+  color-scheme: dark;
+  --color-slate-850: #161533;
+  --color-slate-750: #282654;
+  --tf-canvas-bg: #09081a;
+  --tf-canvas-text: #eef2ff;
+  --tf-header-bg: #110f2b;
+  --tf-subnav-bg: #09081a;
+  --tf-footer-bg: #110f2b;
+  --tf-footer-text: #a5b4fc;
+  --tf-footer-border: #282654;
+}
+
+body {
+  background-color: var(--tf-canvas-bg);
+  color: var(--tf-canvas-text);
+  margin: 0;
+}
+
+.tf-app-shell {
+  background-color: var(--tf-canvas-bg);
+  color: var(--tf-canvas-text);
+}
+
+.tf-header-bar {
+  background-color: var(--tf-header-bg);
+}
+
+.tf-subnav-bar {
+  background-color: var(--tf-subnav-bg);
+}
+
+.tf-footer-bar {
+  background-color: var(--tf-footer-bg);
+  color: var(--tf-footer-text);
+  border-color: var(--tf-footer-border);
+}

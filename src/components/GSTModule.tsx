@@ -1,36 +1,60 @@
 import React, { useState } from 'react';
-import { 
-  FileText, 
-  Download, 
-  CheckCircle2, 
-  AlertCircle, 
-  ArrowRight, 
-  FileSpreadsheet, 
-  Sparkles, 
-  Check, 
-  RefreshCw,
-  HelpCircle,
-  FileCode
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Download,
+  FileDown,
+  FileSpreadsheet,
+  Truck,
+  X
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
-import { ClientCompany, Voucher, UserProfile } from '../types';
+import {
+  ClientCompany,
+  EWayBill,
+  GSTR2BEntry,
+  ReconciliationResolution,
+  UserProfile,
+  Voucher
+} from '../types';
 import { calculateGSTR3BSetoff } from '../services/taxCalculators';
-import { exportGSTR1JSON } from '../services/exportService';
+import { exportGSTR1JSON, exportGSTR3BExcel, exportGSTR3BCSV } from '../services/exportService';
+import { storage } from '../services/storage';
+import { reconcileGSTR2BWithPurchaseRegister } from '../services/gstr2bReconciliation';
+import { GSTR2BReconciliationModule } from './GSTR2BReconciliationModule';
 
 interface GSTModuleProps {
   company: ClientCompany;
   vouchers: Voucher[];
+  gstr2bEntries: GSTR2BEntry[];
+  gstr2bResolutions: Record<string, ReconciliationResolution>;
+  ewayBills?: EWayBill[];
   user: UserProfile;
+  onSaveVoucher: (voucher: Voucher) => void;
+  onSaveGSTR2BEntry: (entry: GSTR2BEntry) => void;
+  onImportGSTR2BEntries: (entries: GSTR2BEntry[], replacePeriod?: string) => void;
+  onSaveResolution: (resolution: ReconciliationResolution) => void;
+  onGenerateEWayBill?: (voucherId: string) => void;
 }
 
 export const GSTModule: React.FC<GSTModuleProps> = ({
   company,
   vouchers,
-  user
+  gstr2bEntries,
+  gstr2bResolutions,
+  ewayBills = [],
+  user,
+  onSaveVoucher,
+  onSaveGSTR2BEntry,
+  onImportGSTR2BEntries,
+  onSaveResolution,
+  onGenerateEWayBill
 }) => {
   const [activeGstTab, setActiveGstTab] = useState<'gstr1' | 'gstr3b' | 'gstr2b_reco'>('gstr1');
   const [returnPeriod, setReturnPeriod] = useState('July 2026');
   const [isFiled, setIsFiled] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   // Sales Vouchers (Outward Supplies for GSTR-1 & 3B)
   const salesVouchers = vouchers.filter(v => v.voucherType === 'sales');
@@ -40,6 +64,19 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
   // Purchase Vouchers (Inward Supplies / Eligible ITC)
   const purchaseVouchers = vouchers.filter(v => v.voucherType === 'purchase');
 
+  // Automated GSTR-2B Reconciliation Summary for Rule 36(4) & Badge Counts
+  const recoSnapshot = React.useMemo(
+    () =>
+      reconcileGSTR2BWithPurchaseRegister({
+        vouchers,
+        gstr2bEntries,
+        resolutions: gstr2bResolutions,
+        toleranceAmount: 10,
+        returnPeriod
+      }),
+    [vouchers, gstr2bEntries, gstr2bResolutions, returnPeriod]
+  );
+
   // GSTR-1 Totals
   const totalOutwardTaxable = salesVouchers.reduce((acc, v) => acc + v.subtotal, 0);
   const totalOutwardIGST = salesVouchers.reduce((acc, v) => acc + v.igstTotal, 0);
@@ -47,11 +84,12 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
   const totalOutwardSGST = salesVouchers.reduce((acc, v) => acc + v.sgstTotal, 0);
   const totalOutwardTax = totalOutwardIGST + totalOutwardCGST + totalOutwardSGST;
 
-  // ITC Totals
+  // ITC Totals (reflecting Rule 36(4) / Sec 17(5) Eligible ITC when inward vouchers exist)
   const totalItcIGST = purchaseVouchers.reduce((acc, v) => acc + v.igstTotal, 0);
   const totalItcCGST = purchaseVouchers.reduce((acc, v) => acc + v.cgstTotal, 0);
   const totalItcSGST = purchaseVouchers.reduce((acc, v) => acc + v.sgstTotal, 0);
   const totalITC = totalItcIGST + totalItcCGST + totalItcSGST;
+  const blocked17_5Total = recoSnapshot.summary.ineligibleITCTotal;
 
   // GSTR-3B Automated Setoff
   const setoffResult = calculateGSTR3BSetoff(
@@ -60,7 +98,22 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
   );
 
   const handleSimulateFiling = () => {
+    const arn = `AA${company.stateCode}${new Date().getFullYear().toString().slice(-2)}0${Math.floor(1000000 + Math.random() * 8999999)}K`;
     setIsFiled(true);
+    storage.logStatutoryFiling(
+      {
+        form: 'GSTR-3B',
+        period: returnPeriod,
+        reference: `ARN ${arn}`,
+        entityType: 'GST Return',
+        entityId: `GSTR3B-${returnPeriod.replace(/\s+/g, '-')}`,
+        companyId: company.id,
+        action: `Filed GSTR-3B Monthly Return (${returnPeriod})`,
+        details: `Self-assessed GSTR-3B submitted for ${company.gstin} (${returnPeriod}). Cash tax payable: ₹${setoffResult.payableInCash.total.toLocaleString('en-IN')}. ARN: ${arn}.`
+      },
+      user
+    );
+    setNotice(`GSTR-3B return filed for ${returnPeriod} (ARN: ${arn}). Timestamp sealed in Immutable Audit Trail.`);
     confetti({
       particleCount: 80,
       spread: 70,
@@ -68,12 +121,62 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
     });
   };
 
+  const handleExportGSTR3BExcel = () => {
+    exportGSTR3BExcel(vouchers, company, returnPeriod, isFiled);
+    storage.logStatutoryFiling(
+      {
+        form: 'GSTR-3B Computation (.xlsx)',
+        period: returnPeriod,
+        reference: `GSTIN-${company.gstin}`,
+        entityType: 'GST Return',
+        entityId: `GSTR3B-XLSX-${returnPeriod.replace(/\s+/g, '-')}`,
+        companyId: company.id,
+        action: `Exported GSTR-3B Liability Workbook (${returnPeriod})`,
+        details: `Downloaded GSTR-3B Excel summary for ${returnPeriod}. Net Cash Payable: ₹${setoffResult.payableInCash.total.toLocaleString('en-IN')}.`
+      },
+      user
+    );
+    setNotice(`Exported GSTR-3B summary & liability computation for ${returnPeriod} to Excel (.xlsx).`);
+    setTimeout(() => setNotice(null), 4000);
+  };
+
+  const handleExportGSTR3BCSV = () => {
+    exportGSTR3BCSV(vouchers, company, returnPeriod, isFiled);
+    storage.logStatutoryFiling(
+      {
+        form: 'GSTR-3B Summary (.csv)',
+        period: returnPeriod,
+        reference: `GSTIN-${company.gstin}`,
+        entityType: 'GST Return',
+        entityId: `GSTR3B-CSV-${returnPeriod.replace(/\s+/g, '-')}`,
+        companyId: company.id,
+        action: `Exported GSTR-3B Summary CSV (${returnPeriod})`,
+        details: `Downloaded GSTR-3B CSV computation for ${returnPeriod}.`
+      },
+      user
+    );
+    setNotice(`Exported GSTR-3B summary & liability computation for ${returnPeriod} to CSV.`);
+    setTimeout(() => setNotice(null), 4000);
+  };
+
   return (
     <div className="space-y-6 pb-12">
-      {/* Top Header & Return Period Filter */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
-        <div>
+      {notice && (
+        <div className="p-3 rounded-xl border bg-emerald-50 dark:bg-emerald-950/70 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 flex items-center justify-between text-xs font-semibold shadow-sm">
           <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+            <span>{notice}</span>
+          </div>
+          <button onClick={() => setNotice(null)} className="opacity-70 hover:opacity-100">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Top Header & Return Period Filter */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-slate-850 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
+        <div>
+          <div className="flex items-center gap-2 flex-wrap">
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">Goods and Services Tax (GST) Returns Suite</h2>
             <span className="px-2 py-0.5 rounded text-xs font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">
               GSTIN: {company.gstin}
@@ -84,7 +187,7 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="text-right">
             <div className="text-[11px] text-slate-400">Return Period:</div>
             <select
@@ -98,6 +201,26 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
               <option value="April 2026">April 2026</option>
             </select>
           </div>
+
+          <button
+            id="gst-export-3b-excel-btn"
+            onClick={handleExportGSTR3BExcel}
+            title={`Export ${returnPeriod} GSTR-3B Summary & Liability to Excel`}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-xs transition self-end"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>GSTR-3B Excel (.xlsx)</span>
+          </button>
+
+          <button
+            id="gst-export-3b-csv-btn"
+            onClick={handleExportGSTR3BCSV}
+            title={`Export ${returnPeriod} GSTR-3B Summary & Liability to CSV`}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-semibold shadow-xs transition self-end"
+          >
+            <FileDown className="w-3.5 h-3.5 text-indigo-400" />
+            <span>GSTR-3B CSV</span>
+          </button>
         </div>
       </div>
 
@@ -121,11 +244,22 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
         </button>
         <button
           onClick={() => setActiveGstTab('gstr2b_reco')}
-          className={`px-4 py-2 text-xs font-bold rounded-lg transition ${
+          className={`px-4 py-2 text-xs font-bold rounded-lg transition flex items-center gap-2 ${
             activeGstTab === 'gstr2b_reco' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
           }`}
         >
-          GSTR-2B vs Books ITC Reconciliation
+          <span>GSTR-2B vs Books ITC Reconciliation</span>
+          {recoSnapshot.summary.discrepancyCount > 0 && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                activeGstTab === 'gstr2b_reco'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+              }`}
+            >
+              {recoSnapshot.summary.discrepancyCount} Alerts
+            </span>
+          )}
         </button>
       </div>
 
@@ -160,7 +294,22 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
                 </div>
               </div>
               <button
-                onClick={() => exportGSTR1JSON(vouchers, company)}
+                onClick={() => {
+                  exportGSTR1JSON(vouchers, company);
+                  storage.logStatutoryFiling(
+                    {
+                      form: 'GSTR-1 JSON',
+                      period: returnPeriod,
+                      reference: `JSON-${company.gstin}-${returnPeriod.replace(/\s+/g, '')}`,
+                      entityType: 'GST Return',
+                      entityId: `GSTR1-${returnPeriod.replace(/\s+/g, '-')}`,
+                      companyId: company.id,
+                      action: `Generated GSTR-1 Portal JSON (${returnPeriod})`,
+                      details: `Generated GSTN GSTR-1 JSON payload covering ${b2bInvoices.length} B2B and ${b2csInvoices.length} B2CS invoices (Taxable: ₹${totalOutwardTaxable.toLocaleString('en-IN')}).`
+                    },
+                    user
+                  );
+                }}
                 className="mt-2 w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-xs transition"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -197,23 +346,56 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
                     <th className="py-2.5 px-4 text-right">CGST</th>
                     <th className="py-2.5 px-4 text-right">SGST</th>
                     <th className="py-2.5 px-4 text-right">Invoice Value</th>
+                    <th className="py-2.5 px-4 text-right">E-Way Bill</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {b2bInvoices.map(inv => (
-                    <tr key={inv.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="py-2.5 px-4 font-mono font-medium text-slate-900 dark:text-slate-100">{inv.voucherNumber}</td>
-                      <td className="py-2.5 px-4 text-slate-500">{inv.date}</td>
-                      <td className="py-2.5 px-4 font-mono text-indigo-600 dark:text-indigo-400 font-medium">{inv.partyGstin}</td>
-                      <td className="py-2.5 px-4 font-medium text-slate-800 dark:text-slate-200">{inv.partyName}</td>
-                      <td className="py-2.5 px-4 font-mono">{inv.partyStateCode || company.stateCode}</td>
-                      <td className="py-2.5 px-4 text-right">₹{inv.subtotal.toLocaleString('en-IN')}</td>
-                      <td className="py-2.5 px-4 text-right text-purple-600 dark:text-purple-400 font-medium">₹{inv.igstTotal.toLocaleString('en-IN')}</td>
-                      <td className="py-2.5 px-4 text-right">₹{inv.cgstTotal.toLocaleString('en-IN')}</td>
-                      <td className="py-2.5 px-4 text-right">₹{inv.sgstTotal.toLocaleString('en-IN')}</td>
-                      <td className="py-2.5 px-4 text-right font-bold text-slate-900 dark:text-white">₹{inv.grandTotal.toLocaleString('en-IN')}</td>
-                    </tr>
-                  ))}
+                  {b2bInvoices.map(inv => {
+                    const linkedEwb =
+                      ewayBills.find(e => e.sourceVoucherId === inv.id && e.status !== 'Cancelled') ||
+                      ewayBills.find(e => e.sourceVoucherId === inv.id);
+                    return (
+                      <tr key={inv.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="py-2.5 px-4 font-mono font-medium text-slate-900 dark:text-slate-100">{inv.voucherNumber}</td>
+                        <td className="py-2.5 px-4 text-slate-500">{inv.date}</td>
+                        <td className="py-2.5 px-4 font-mono text-indigo-600 dark:text-indigo-400 font-medium">{inv.partyGstin}</td>
+                        <td className="py-2.5 px-4 font-medium text-slate-800 dark:text-slate-200">{inv.partyName}</td>
+                        <td className="py-2.5 px-4 font-mono">{inv.partyStateCode || company.stateCode}</td>
+                        <td className="py-2.5 px-4 text-right">₹{inv.subtotal.toLocaleString('en-IN')}</td>
+                        <td className="py-2.5 px-4 text-right text-purple-600 dark:text-purple-400 font-medium">₹{inv.igstTotal.toLocaleString('en-IN')}</td>
+                        <td className="py-2.5 px-4 text-right">₹{inv.cgstTotal.toLocaleString('en-IN')}</td>
+                        <td className="py-2.5 px-4 text-right">₹{inv.sgstTotal.toLocaleString('en-IN')}</td>
+                        <td className="py-2.5 px-4 text-right font-bold text-slate-900 dark:text-white">₹{inv.grandTotal.toLocaleString('en-IN')}</td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          {linkedEwb && linkedEwb.status !== 'Cancelled' ? (
+                            <button
+                              type="button"
+                              onClick={() => onGenerateEWayBill?.(inv.id)}
+                              title={`EWB #${linkedEwb.ewbNo} (${linkedEwb.status})`}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border transition ${
+                                linkedEwb.status === 'Part-A Slip (Pending Part-B)'
+                                  ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60'
+                                  : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                              }`}
+                            >
+                              <Truck className="w-3 h-3" />
+                              <span className="font-mono">#{linkedEwb.ewbNo.slice(-6)}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onGenerateEWayBill?.(inv.id)}
+                              title="Auto-fill Form GST EWB-01 Part-A & Part-B from this GSTR-1 invoice"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-50 dark:bg-indigo-950/70 hover:bg-indigo-100 dark:hover:bg-indigo-900/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold transition"
+                            >
+                              <Truck className="w-3 h-3" />
+                              <span>+ Generate EWB</span>
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -319,13 +501,13 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
                   <span className="text-slate-600 dark:text-slate-400">ITC on State / UT Tax (SGST):</span>
                   <span className="font-semibold text-blue-600 dark:text-blue-400">₹{totalItcSGST.toLocaleString('en-IN')}</span>
                 </div>
-                <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800 text-slate-400">
-                  <span>Less: Ineligible ITC u/s 17(5):</span>
-                  <span>₹0</span>
+                <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800 text-amber-600 dark:text-amber-400">
+                  <span>Less: Ineligible ITC u/s 17(5) / Deferred:</span>
+                  <span>₹{(blocked17_5Total + recoSnapshot.summary.deferredITCTotal).toLocaleString('en-IN')}</span>
                 </div>
                 <div className="flex justify-between py-2 font-bold text-sm bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 p-2.5 rounded-lg">
-                  <span>Net Eligible ITC (A):</span>
-                  <span>₹{totalITC.toLocaleString('en-IN')}</span>
+                  <span>Net Eligible ITC (Books / 2B Compliant):</span>
+                  <span>₹{Math.max(0, totalITC - blocked17_5Total).toLocaleString('en-IN')}</span>
                 </div>
               </div>
             </div>
@@ -334,24 +516,40 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
 
           {/* Table 6.1: Automated ITC Offset & Cash Payment Matrix */}
           <div className="bg-white dark:bg-slate-850 p-6 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-750 pb-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-750 pb-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">Table 6.1 - Payment of Tax (ITC Set-Off Optimization)</h3>
-                <p className="text-xs text-slate-500">IGST credit priority rule: IGST liability &rarr; CGST liability &rarr; SGST liability</p>
+                <p className="text-xs text-slate-500">IGST credit priority rule: IGST liability &rarr; CGST liability &rarr; SGST liability ({returnPeriod})</p>
               </div>
 
-              {isFiled ? (
-                <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 flex items-center gap-1.5">
-                  <Check className="w-4 h-4" /> GSTR-3B Filed Successfully
-                </span>
-              ) : (
+              <div className="flex flex-wrap items-center gap-2">
                 <button
-                  onClick={handleSimulateFiling}
-                  className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-xs transition"
+                  onClick={handleExportGSTR3BExcel}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-xs transition"
                 >
-                  Generate PMT-06 & File GSTR-3B
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Export Excel</span>
                 </button>
-              )}
+                <button
+                  onClick={handleExportGSTR3BCSV}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-semibold shadow-xs transition"
+                >
+                  <FileDown className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Export CSV</span>
+                </button>
+                {isFiled ? (
+                  <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 flex items-center gap-1.5">
+                    <Check className="w-4 h-4" /> GSTR-3B Filed Successfully
+                  </span>
+                ) : (
+                  <button
+                    onClick={handleSimulateFiling}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-xs transition"
+                  >
+                    Generate PMT-06 & File GSTR-3B
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="overflow-x-auto">
@@ -362,6 +560,7 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
                     <th className="py-2.5 px-4 text-right">Tax Liability (₹)</th>
                     <th className="py-2.5 px-4 text-right">Paid Through ITC (₹)</th>
                     <th className="py-2.5 px-4 text-right font-bold text-slate-900 dark:text-white">Tax Payable in Cash (₹)</th>
+                    <th className="py-2.5 px-4 text-right">Closing ITC Balance (₹)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -370,24 +569,28 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
                     <td className="py-3 px-4 text-right">₹{totalOutwardIGST.toLocaleString('en-IN')}</td>
                     <td className="py-3 px-4 text-right text-emerald-600 dark:text-emerald-400">₹{(totalOutwardIGST - setoffResult.payableInCash.igst).toLocaleString('en-IN')}</td>
                     <td className="py-3 px-4 text-right font-bold text-slate-900 dark:text-white">₹{setoffResult.payableInCash.igst.toLocaleString('en-IN')}</td>
+                    <td className="py-3 px-4 text-right text-slate-500">₹{setoffResult.closingITCBalance.igst.toLocaleString('en-IN')}</td>
                   </tr>
                   <tr>
                     <td className="py-3 px-4 font-semibold text-blue-600 dark:text-blue-400">Central Tax (CGST)</td>
                     <td className="py-3 px-4 text-right">₹{totalOutwardCGST.toLocaleString('en-IN')}</td>
                     <td className="py-3 px-4 text-right text-emerald-600 dark:text-emerald-400">₹{(totalOutwardCGST - setoffResult.payableInCash.cgst).toLocaleString('en-IN')}</td>
                     <td className="py-3 px-4 text-right font-bold text-slate-900 dark:text-white">₹{setoffResult.payableInCash.cgst.toLocaleString('en-IN')}</td>
+                    <td className="py-3 px-4 text-right text-slate-500">₹{setoffResult.closingITCBalance.cgst.toLocaleString('en-IN')}</td>
                   </tr>
                   <tr>
                     <td className="py-3 px-4 font-semibold text-blue-600 dark:text-blue-400">State / UT Tax (SGST)</td>
                     <td className="py-3 px-4 text-right">₹{totalOutwardSGST.toLocaleString('en-IN')}</td>
                     <td className="py-3 px-4 text-right text-emerald-600 dark:text-emerald-400">₹{(totalOutwardSGST - setoffResult.payableInCash.sgst).toLocaleString('en-IN')}</td>
                     <td className="py-3 px-4 text-right font-bold text-slate-900 dark:text-white">₹{setoffResult.payableInCash.sgst.toLocaleString('en-IN')}</td>
+                    <td className="py-3 px-4 text-right text-slate-500">₹{setoffResult.closingITCBalance.sgst.toLocaleString('en-IN')}</td>
                   </tr>
                   <tr className="bg-slate-50 dark:bg-slate-800/80 font-bold text-sm">
                     <td className="py-3 px-4 text-slate-900 dark:text-white">Total Net Cash Challan Amount</td>
                     <td className="py-3 px-4 text-right">₹{totalOutwardTax.toLocaleString('en-IN')}</td>
                     <td className="py-3 px-4 text-right text-emerald-600 dark:text-emerald-400">₹{(totalOutwardTax - setoffResult.payableInCash.total).toLocaleString('en-IN')}</td>
                     <td className="py-3 px-4 text-right text-indigo-600 dark:text-indigo-400">₹{setoffResult.payableInCash.total.toLocaleString('en-IN')}</td>
+                    <td className="py-3 px-4 text-right text-emerald-600 dark:text-emerald-400">₹{setoffResult.closingITCBalance.total.toLocaleString('en-IN')}</td>
                   </tr>
                 </tbody>
               </table>
@@ -398,73 +601,22 @@ export const GSTModule: React.FC<GSTModuleProps> = ({
 
       {/* --- TAB 3: GSTR-2B VS BOOKS RECONCILIATION --- */}
       {activeGstTab === 'gstr2b_reco' && (
-        <div className="bg-white dark:bg-slate-850 rounded-xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-6">
-          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-750 pb-4">
-            <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">GSTR-2B Auto-Reconciliation Engine</h3>
-              <p className="text-xs text-slate-500">Automated cross-matching of Purchase Register against GST Portal GSTR-2B Statement</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs px-2.5 py-1 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-semibold flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" /> 100% Eligible Matched
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-              <div className="text-xs text-slate-500 font-semibold">Matched Invoices (Claim ITC)</div>
-              <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400 mt-1">₹{totalITC.toLocaleString('en-IN')}</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">{purchaseVouchers.length} Invoices Verified</div>
-            </div>
-
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-              <div className="text-xs text-slate-500 font-semibold">Missing in 2B (Supplier Default)</div>
-              <div className="text-lg font-bold text-slate-400 mt-1">₹0</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">0 Non-compliant Vendors</div>
-            </div>
-
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-              <div className="text-xs text-slate-500 font-semibold">Ineligible ITC u/s 17(5)</div>
-              <div className="text-lg font-bold text-slate-400 mt-1">₹0</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">Blocked Credits Filtered</div>
-            </div>
-          </div>
-
-          {/* Reconciled Invoices Table */}
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-750 text-slate-500 font-semibold uppercase">
-                <tr>
-                  <th className="py-2.5 px-4">Supplier GSTIN</th>
-                  <th className="py-2.5 px-4">Supplier Name</th>
-                  <th className="py-2.5 px-4">Bill No</th>
-                  <th className="py-2.5 px-4">Bill Date</th>
-                  <th className="py-2.5 px-4 text-right">Taxable Val</th>
-                  <th className="py-2.5 px-4 text-right">2B Matched Tax</th>
-                  <th className="py-2.5 px-4 text-center">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {purchaseVouchers.map(p => (
-                  <tr key={p.id}>
-                    <td className="py-2.5 px-4 font-mono font-medium text-indigo-600 dark:text-indigo-400">{p.partyGstin || '27AABCA3456C1Z9'}</td>
-                    <td className="py-2.5 px-4 font-medium text-slate-800 dark:text-slate-200">{p.partyName}</td>
-                    <td className="py-2.5 px-4 font-mono">{p.voucherNumber}</td>
-                    <td className="py-2.5 px-4 text-slate-500">{p.date}</td>
-                    <td className="py-2.5 px-4 text-right">₹{p.subtotal.toLocaleString('en-IN')}</td>
-                    <td className="py-2.5 px-4 text-right font-bold text-emerald-600 dark:text-emerald-400">₹{p.totalTax.toLocaleString('en-IN')}</td>
-                    <td className="py-2.5 px-4 text-center">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                        Exact Match (ITC Availed)
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <GSTR2BReconciliationModule
+          company={company}
+          vouchers={vouchers}
+          gstr2bEntries={gstr2bEntries}
+          resolutions={gstr2bResolutions}
+          returnPeriod={returnPeriod}
+          user={user}
+          onSaveVoucher={onSaveVoucher}
+          onSaveGSTR2BEntry={onSaveGSTR2BEntry}
+          onImportGSTR2BEntries={onImportGSTR2BEntries}
+          onSaveResolution={onSaveResolution}
+          onNotify={(msg) => {
+            setNotice(msg);
+            setTimeout(() => setNotice(null), 5000);
+          }}
+        />
       )}
     </div>
   );

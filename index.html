@@ -24,16 +24,27 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
   </head>
-  <body class="bg-slate-900 text-slate-100 antialiased selection:bg-indigo-500 selection:text-white">
+  <body class="antialiased selection:bg-indigo-500 selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
     <script>
       // Service Worker Registration for Windows Desktop & Android PWA Installation
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js')
-            .then((reg) => console.log('TaxFlow Pro PWA ServiceWorker active:', reg.scope))
-            .catch((err) => console.warn('ServiceWorker registration skipped:', err));
+          // Purge any legacy v1 cache that could serve stale HTML
+          if ('caches' in window) {
+            caches.delete('taxflow-pro-cache-v1').catch(() => {});
+          }
+          const isViteDev = Boolean(document.querySelector('script[src="/@vite/client"]'));
+          if (isViteDev) {
+            navigator.serviceWorker.getRegistrations().then((regs) => {
+              regs.forEach((r) => r.unregister());
+            }).catch(() => {});
+          } else {
+            navigator.serviceWorker.register('/sw.js')
+              .then((reg) => reg.update().catch(() => {}))
+              .catch((err) => console.warn('ServiceWorker registration skipped:', err));
+          }
         });
       }
     </script>

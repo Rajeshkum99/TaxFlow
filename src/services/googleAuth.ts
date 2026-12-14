@@ -1,17 +1,18 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { 
   getAuth, 
   signInWithPopup, 
   GoogleAuthProvider, 
   onAuthStateChanged, 
   User,
-  signOut
+  signOut,
+  Auth
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-// Initialize Firebase App instance safely (prevent duplicate initialization)
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
+let cachedApp: FirebaseApp | null = null;
+let cachedAuth: Auth | null = null;
+let cachedProvider: GoogleAuthProvider | null = null;
 
 // Configure Google Auth Provider with full Gmail Workspace scopes
 export const GMAIL_SCOPES = [
@@ -25,13 +26,30 @@ export const GMAIL_SCOPES = [
   'https://www.googleapis.com/auth/gmail.settings.basic'
 ];
 
-const provider = new GoogleAuthProvider();
-GMAIL_SCOPES.forEach(scope => {
-  provider.addScope(scope);
-});
-provider.setCustomParameters({
-  prompt: 'select_account'
-});
+function getFirebaseAuth(): Auth | null {
+  if (cachedAuth) return cachedAuth;
+  try {
+    cachedApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+    cachedAuth = getAuth(cachedApp);
+    return cachedAuth;
+  } catch (err) {
+    console.warn('Firebase Auth initialization skipped:', err);
+    return null;
+  }
+}
+
+function getGoogleProvider(): GoogleAuthProvider {
+  if (!cachedProvider) {
+    cachedProvider = new GoogleAuthProvider();
+    GMAIL_SCOPES.forEach(scope => {
+      cachedProvider!.addScope(scope);
+    });
+    cachedProvider.setCustomParameters({
+      prompt: 'select_account'
+    });
+  }
+  return cachedProvider;
+}
 
 // Flag to indicate if we are in the middle of a sign-in flow
 let isSigningIn = false;
@@ -43,12 +61,17 @@ export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
+  const auth = getFirebaseAuth();
+  if (!auth) {
+    if (onAuthFailure) onAuthFailure();
+    return () => {};
+  }
+
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
       if (cachedAccessToken) {
         if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
       } else if (!isSigningIn) {
-        // Token needs re-acquisition via interactive sign-in or cached credential
         if (onAuthFailure) onAuthFailure();
       }
     } else {
@@ -60,9 +83,14 @@ export const initAuth = (
 
 // Sign in with Google Popup
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string } | null> => {
+  const auth = getFirebaseAuth();
+  if (!auth) {
+    throw new Error('Google authentication is unavailable in this browser environment.');
+  }
+
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
+    const result = await signInWithPopup(auth, getGoogleProvider());
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error('Failed to obtain Google access token from OAuth credentials.');
@@ -72,6 +100,12 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (error: any) {
     console.error('Google Sign-in error:', error);
+    if (error?.code === 'auth/popup-blocked') {
+      throw new Error('Sign-in popup was blocked by your browser or preview frame. Please allow popups or open the app in a new browser tab.');
+    }
+    if (error?.code === 'auth/unauthorized-domain') {
+      throw new Error(`This preview domain (${window.location.hostname}) is not authorized in Firebase OAuth settings.`);
+    }
     throw error;
   } finally {
     isSigningIn = false;
@@ -85,11 +119,15 @@ export const getAccessToken = async (): Promise<string | null> => {
 
 // Get current Firebase user
 export const getCurrentGoogleUser = (): User | null => {
-  return auth.currentUser;
+  const auth = getFirebaseAuth();
+  return auth ? auth.currentUser : null;
 };
 
 // Sign out
 export const googleLogout = async () => {
-  await signOut(auth);
+  const auth = getFirebaseAuth();
+  if (auth) {
+    await signOut(auth);
+  }
   cachedAccessToken = null;
 };

@@ -254,7 +254,7 @@ export const MultiUserSyncModal: React.FC<MultiUserSyncModalProps> = ({
                   <div>
                     <div className="font-semibold text-slate-800 dark:text-slate-200">{log.action}</div>
                     <div className="text-[10px] text-slate-400">
-                      User: <span className="font-medium text-slate-600 dark:text-slate-300">{log.userName}</span> ({log.userRole.replace('_', ' ')})
+                      User: <span className="font-medium text-slate-600 dark:text-slate-300">{log.userName}</span> ({(log.userRole || 'user').replace('_', ' ')})
                     </div>
                   </div>
                   <div className="text-right text-[10px] font-mono text-slate-400">

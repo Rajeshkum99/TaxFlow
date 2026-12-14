@@ -316,6 +316,329 @@ export function computeIncomeTax(data: {
   };
 }
 
+// -------------------------------------------------------------
+// CORPORATE TAX CALCULATOR (Section 115BAA vs Normal with MAT 115JB)
+// -------------------------------------------------------------
+export interface CorporateTaxResult {
+  turnover: number;
+  bookProfitPBT: number;
+  taxableBusinessIncome: number;
+  capitalGainsTax: number;
+  
+  sec115BAA: {
+    taxableIncome: number;
+    baseTaxRate: number; // 22%
+    baseTax: number;
+    surchargeRate: number; // 10%
+    surcharge: number;
+    cess: number; // 4%
+    effectiveTaxRate: number; // 25.168%
+    totalTaxLiability: number;
+    matApplicable: boolean;
+  };
+
+  normalRegime: {
+    taxableIncome: number;
+    baseTaxRate: number; // 25% (<=400Cr) or 30%
+    baseTax: number;
+    surchargeRate: number; // 7% (>1Cr to 10Cr) or 12% (>10Cr)
+    surcharge: number;
+    cess: number; // 4%
+    normalTaxLiability: number;
+    
+    matBookProfit: number;
+    matBaseRate: number; // 15%
+    matBaseTax: number;
+    matSurcharge: number;
+    matCess: number;
+    matLiability: number;
+    
+    isMatPayable: boolean;
+    finalPayable: number;
+    matCreditGenerated: number;
+  };
+
+  recommendedRegime: 'Section 115BAA (22% Concessional)' | 'Normal Corporate Regime';
+  taxSavingsAmount: number;
+  totalTaxesPaid: number;
+  netPayableOrRefund: number;
+}
+
+export function computeCorporateTax(data: {
+  turnover: number;
+  bookProfitPBT: number;
+  bookDepreciation: number;
+  itActSec32Depreciation: number;
+  disallowances43B: number;
+  shortTermCapitalGains: number;
+  longTermCapitalGains: number;
+  otherIncome: number;
+  tdsPaidTotal: number;
+  advanceTaxPaid: number;
+  turnoverExceeds400Cr?: boolean;
+}): CorporateTaxResult {
+  const {
+    turnover,
+    bookProfitPBT,
+    bookDepreciation,
+    itActSec32Depreciation,
+    disallowances43B,
+    shortTermCapitalGains,
+    longTermCapitalGains,
+    otherIncome,
+    tdsPaidTotal,
+    advanceTaxPaid,
+    turnoverExceeds400Cr = false
+  } = data;
+
+  // Capital gains tax
+  const capGainsTax = Math.round((shortTermCapitalGains * 0.20) + (Math.max(0, longTermCapitalGains - 125000) * 0.125));
+
+  // Compute taxable business income:
+  // Book PBT + Book Dep - IT Act Dep + 43B Disallowances
+  const adjustedBusinessIncome = Math.max(
+    0,
+    bookProfitPBT + bookDepreciation - itActSec32Depreciation + disallowances43B
+  );
+  const totalTaxableIncome = adjustedBusinessIncome + otherIncome + shortTermCapitalGains + longTermCapitalGains;
+
+  // 1. SECTION 115BAA (Concessional 22%)
+  const baaBaseRate = 0.22;
+  const baaBaseTax = Math.round(totalTaxableIncome * baaBaseRate);
+  const baaSurchargeRate = 0.10; // Flat 10%
+  const baaSurcharge = Math.round(baaBaseTax * baaSurchargeRate);
+  const baaCess = Math.round((baaBaseTax + baaSurcharge) * 0.04);
+  const baaTotalLiability = baaBaseTax + baaSurcharge + baaCess;
+
+  // 2. NORMAL CORPORATE REGIME (25% or 30% + MAT u/s 115JB @ 15%)
+  const normBaseRate = turnoverExceeds400Cr ? 0.30 : 0.25;
+  const normBaseTax = Math.round(totalTaxableIncome * normBaseRate);
+  
+  let normSurchargeRate = 0;
+  if (totalTaxableIncome > 10000000 && totalTaxableIncome <= 100000000) {
+    normSurchargeRate = 0.07; // 7%
+  } else if (totalTaxableIncome > 100000000) {
+    normSurchargeRate = 0.12; // 12%
+  }
+  const normSurcharge = Math.round(normBaseTax * normSurchargeRate);
+  const normCess = Math.round((normBaseTax + normSurcharge) * 0.04);
+  const normNormalTaxLiability = normBaseTax + normSurcharge + normCess;
+
+  // MAT Calculation u/s 115JB (15% on Book Profit)
+  const matBookProfit = Math.max(0, bookProfitPBT);
+  const matBaseRate = 0.15;
+  const matBaseTax = Math.round(matBookProfit * matBaseRate);
+  let matSurchargeRate = 0;
+  if (matBookProfit > 10000000 && matBookProfit <= 100000000) {
+    matSurchargeRate = 0.07;
+  } else if (matBookProfit > 100000000) {
+    matSurchargeRate = 0.12;
+  }
+  const matSurcharge = Math.round(matBaseTax * matSurchargeRate);
+  const matCess = Math.round((matBaseTax + matSurcharge) * 0.04);
+  const matLiability = matBaseTax + matSurcharge + matCess;
+
+  const isMatPayable = matLiability > normNormalTaxLiability;
+  const normFinalPayable = Math.max(normNormalTaxLiability, matLiability);
+  const matCreditGenerated = Math.max(0, matLiability - normNormalTaxLiability);
+
+  const recommendedRegime = baaTotalLiability <= normFinalPayable
+    ? 'Section 115BAA (22% Concessional)'
+    : 'Normal Corporate Regime';
+  const taxSavingsAmount = Math.abs(baaTotalLiability - normFinalPayable);
+
+  const selectedTax = recommendedRegime.includes('115BAA') ? baaTotalLiability : normFinalPayable;
+  const totalTaxesPaid = tdsPaidTotal + advanceTaxPaid;
+  const netPayableOrRefund = selectedTax - totalTaxesPaid;
+
+  return {
+    turnover,
+    bookProfitPBT,
+    taxableBusinessIncome: adjustedBusinessIncome,
+    capitalGainsTax: capGainsTax,
+    sec115BAA: {
+      taxableIncome: totalTaxableIncome,
+      baseTaxRate: 22,
+      baseTax: baaBaseTax,
+      surchargeRate: 10,
+      surcharge: baaSurcharge,
+      cess: baaCess,
+      effectiveTaxRate: 25.168,
+      totalTaxLiability: baaTotalLiability,
+      matApplicable: false
+    },
+    normalRegime: {
+      taxableIncome: totalTaxableIncome,
+      baseTaxRate: normBaseRate * 100,
+      baseTax: normBaseTax,
+      surchargeRate: normSurchargeRate * 100,
+      surcharge: normSurcharge,
+      cess: normCess,
+      normalTaxLiability: normNormalTaxLiability,
+      matBookProfit,
+      matBaseRate: 15,
+      matBaseTax,
+      matSurcharge,
+      matCess,
+      matLiability,
+      isMatPayable,
+      finalPayable: normFinalPayable,
+      matCreditGenerated
+    },
+    recommendedRegime,
+    taxSavingsAmount,
+    totalTaxesPaid,
+    netPayableOrRefund
+  };
+}
+
+// -------------------------------------------------------------
+// PARTNERSHIP FIRM & LLP TAX CALCULATOR (Sec 40(b) & AMT 115JC)
+// -------------------------------------------------------------
+export interface PartnershipLLPTaxResult {
+  constitution: 'Partnership Firm' | 'LLP';
+  grossTurnover: number;
+  bookProfitBeforeRemuneration: number;
+  statutoryMaxRemuneration40b: number;
+  claimedRemuneration: number;
+  allowedRemuneration: number;
+  disallowedRemuneration: number;
+  claimedInterestOnCapital: number;
+  allowedInterestOnCapital: number;
+  disallowedInterest: number;
+  netTaxableIncome: number;
+  baseTaxRate: number; // 30%
+  baseTax: number;
+  surchargeRate: number; // 12% if > 1 Cr
+  surcharge: number;
+  cess: number; // 4%
+  normalTaxLiability: number;
+  adjustedTotalIncome: number;
+  amtBaseRate: number; // 18.5%
+  amtBaseTax: number;
+  amtSurcharge: number;
+  amtCess: number;
+  amtLiability: number;
+  isAmtPayable: boolean;
+  totalTaxLiability: number;
+  amtCreditCarriedForward: number;
+  totalTaxesPaid: number;
+  netPayableOrRefund: number;
+}
+
+export function computePartnershipAndLLPTax(data: {
+  constitution: 'Partnership Firm' | 'LLP';
+  grossTurnover: number;
+  bookProfitBeforeRemuneration: number;
+  claimedPartnerRemuneration: number;
+  claimedPartnerCapitalInterest: number; // Interest up to 12% allowed
+  partnerCapitalBalance: number;
+  otherIncome: number;
+  deductionsChapterVIA: number; // Sec 80JJAA etc
+  tdsPaidTotal: number;
+  advanceTaxPaid: number;
+}): PartnershipLLPTaxResult {
+  const {
+    constitution,
+    grossTurnover,
+    bookProfitBeforeRemuneration,
+    claimedPartnerRemuneration,
+    claimedPartnerCapitalInterest,
+    partnerCapitalBalance,
+    otherIncome,
+    deductionsChapterVIA,
+    tdsPaidTotal,
+    advanceTaxPaid
+  } = data;
+
+  // 1. Statutory Section 40(b) Working Partner Remuneration Ceiling
+  let statutoryMax40b = 150000;
+  if (bookProfitBeforeRemuneration <= 0) {
+    statutoryMax40b = 150000;
+  } else if (bookProfitBeforeRemuneration <= 300000) {
+    statutoryMax40b = Math.max(150000, Math.round(bookProfitBeforeRemuneration * 0.90));
+  } else {
+    statutoryMax40b = Math.round(270000 + ((bookProfitBeforeRemuneration - 300000) * 0.60));
+  }
+
+  const allowedRemuneration = Math.min(claimedPartnerRemuneration, statutoryMax40b);
+  const disallowedRemuneration = Math.max(0, claimedPartnerRemuneration - statutoryMax40b);
+
+  // 2. Partner Capital Interest (Max 12% simple interest per annum u/s 40(b)(iv))
+  const max12PctInterest = Math.round(partnerCapitalBalance * 0.12);
+  const allowedInterest = Math.min(claimedPartnerCapitalInterest, max12PctInterest);
+  const disallowedInterest = Math.max(0, claimedPartnerCapitalInterest - max12PctInterest);
+
+  // Net Taxable Total Income
+  const netBusinessIncome = Math.max(
+    0,
+    bookProfitBeforeRemuneration - allowedRemuneration - allowedInterest
+  );
+  const netTaxableIncome = Math.max(0, netBusinessIncome + otherIncome - deductionsChapterVIA);
+
+  // 3. Normal Tax @ Flat 30%
+  const baseTaxRate = 30;
+  const baseTax = Math.round(netTaxableIncome * 0.30);
+  
+  let surchargeRate = 0;
+  if (netTaxableIncome > 10000000) {
+    surchargeRate = 12; // 12% if total income exceeds ₹1 Crore
+  }
+  const surcharge = Math.round(baseTax * (surchargeRate / 100));
+  const cess = Math.round((baseTax + surcharge) * 0.04);
+  const normalTaxLiability = baseTax + surcharge + cess;
+
+  // 4. Alternate Minimum Tax (AMT) u/s 115JC @ 18.5%
+  const adjustedTotalIncome = netTaxableIncome + deductionsChapterVIA;
+  const amtBaseRate = 18.5;
+  const amtBaseTax = Math.round(adjustedTotalIncome * 0.185);
+  let amtSurchargeRate = 0;
+  if (adjustedTotalIncome > 10000000) {
+    amtSurchargeRate = 12;
+  }
+  const amtSurcharge = Math.round(amtBaseTax * (amtSurchargeRate / 100));
+  const amtCess = Math.round((amtBaseTax + amtSurcharge) * 0.04);
+  const amtLiability = amtBaseTax + amtSurcharge + amtCess;
+
+  const isAmtPayable = amtLiability > normalTaxLiability;
+  const totalTaxLiability = Math.max(normalTaxLiability, amtLiability);
+  const amtCreditCarriedForward = Math.max(0, amtLiability - normalTaxLiability);
+
+  const totalTaxesPaid = tdsPaidTotal + advanceTaxPaid;
+  const netPayableOrRefund = totalTaxLiability - totalTaxesPaid;
+
+  return {
+    constitution,
+    grossTurnover,
+    bookProfitBeforeRemuneration,
+    statutoryMaxRemuneration40b: statutoryMax40b,
+    claimedRemuneration: claimedPartnerRemuneration,
+    allowedRemuneration,
+    disallowedRemuneration,
+    claimedInterestOnCapital: claimedPartnerCapitalInterest,
+    allowedInterestOnCapital: allowedInterest,
+    disallowedInterest,
+    netTaxableIncome,
+    baseTaxRate,
+    baseTax,
+    surchargeRate,
+    surcharge,
+    cess,
+    normalTaxLiability,
+    adjustedTotalIncome,
+    amtBaseRate,
+    amtBaseTax,
+    amtSurcharge,
+    amtCess,
+    amtLiability,
+    isAmtPayable,
+    totalTaxLiability,
+    amtCreditCarriedForward,
+    totalTaxesPaid,
+    netPayableOrRefund
+  };
+}
+
 export function calculateGSTR3BSetoff(
   outward: { igst: number; cgst: number; sgst: number; cess: number },
   itc: { igst: number; cgst: number; sgst: number; cess: number }

@@ -32,6 +32,7 @@ import { googleSignIn, googleLogout, initAuth, getAccessToken, getCurrentGoogleU
 import { gmailService } from '../services/gmailService';
 import { INITIAL_GMAIL_MESSAGES, EMAIL_TEMPLATES } from '../mockData';
 import { User } from 'firebase/auth';
+import { storage } from '../services/storage';
 
 interface GmailModuleProps {
   currentCompany: ClientCompany;
@@ -132,6 +133,17 @@ export const GmailModule: React.FC<GmailModuleProps> = ({
       if (result) {
         setGoogleUser(result.user);
         setHasToken(true);
+        const activeUser = storage.getActiveUser();
+        storage.logLoginSession(
+          {
+            ...activeUser,
+            email: result.user.email || activeUser.email,
+            name: result.user.displayName || activeUser.name
+          },
+          'Google Workspace OAuth 2.0',
+          `Connected Google Workspace OAuth session (${result.user.email}) for ${currentCompany.name}.`,
+          currentCompany.id
+        );
         showNotification(`Connected to Google Account: ${result.user.email}`);
         await fetchLiveMessages();
       }
@@ -144,11 +156,19 @@ export const GmailModule: React.FC<GmailModuleProps> = ({
 
   const handleGoogleSignOut = async () => {
     try {
+      const prevEmail = googleUser?.email || 'Google Account';
       await googleLogout();
       setGoogleUser(null);
       setHasToken(false);
       setMessages(INITIAL_GMAIL_MESSAGES);
       setSelectedMessage(INITIAL_GMAIL_MESSAGES[0]);
+      const activeUser = storage.getActiveUser();
+      storage.logLoginSession(
+        activeUser,
+        'Google OAuth Disconnect',
+        `Signed out of Google Workspace OAuth session (${prevEmail}).`,
+        currentCompany.id
+      );
       showNotification('Google Account disconnected.');
     } catch (err: any) {
       showNotification('Sign out error', 'error');
